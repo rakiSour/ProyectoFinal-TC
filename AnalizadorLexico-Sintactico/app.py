@@ -101,6 +101,29 @@ def extract_sql_from_uploaded_file(uploaded_file) -> str:
     return content
 
 
+def group_tokens_by_type(tokens):
+    grouped = []
+    by_type = {}
+
+    for token in tokens:
+        token_type = token.get("type", "")
+        if token_type not in by_type:
+            by_type[token_type] = {
+                "type": token_type,
+                "regex": token.get("regex", ""),
+                "count": 0,
+                "lexemes": {},
+            }
+            grouped.append(by_type[token_type])
+
+        group = by_type[token_type]
+        group["count"] += 1
+        value = token.get("value", "")
+        group["lexemes"][value] = group["lexemes"].get(value, 0) + 1
+
+    return grouped
+
+
 def build_pdf_report(sql: str, result: dict) -> io.BytesIO:
     """Genera un reporte PDF con ajuste de texto para evitar overflow.
 
@@ -175,25 +198,29 @@ def build_pdf_report(sql: str, result: dict) -> io.BytesIO:
     story.append(Spacer(1, 8))
 
     tokens = result.get("tokens") or []
-    story.append(Paragraph("3. Tokens léxicos identificados", styles["Heading2"]))
+    token_groups = group_tokens_by_type(tokens)
+    story.append(Paragraph("3. Tokens léxicos identificados por tipo", styles["Heading2"]))
     if tokens:
         table_data = [[
             paragraph("#"),
             paragraph("Tipo"),
-            paragraph("Lexema", small_code_style),
+            paragraph("Cantidad"),
+            paragraph("Lexemas", small_code_style),
             paragraph("Expresión regular", small_code_style),
         ]]
-        for index, token in enumerate(tokens, start=1):
-            token_type = token.get("type", "")
-            if token.get("subtype"):
-                token_type = f"{token_type} ({token.get('subtype')})"
+        for index, group in enumerate(token_groups, start=1):
+            lexemes = ", ".join(
+                value if count == 1 else f"{value} x{count}"
+                for value, count in group["lexemes"].items()
+            )
             table_data.append([
                 paragraph(index),
-                paragraph(token_type),
-                paragraph(token.get("value", ""), small_code_style),
-                paragraph(token.get("regex", ""), small_code_style),
+                paragraph(group.get("type", "")),
+                paragraph(group.get("count", "")),
+                paragraph(lexemes, small_code_style),
+                paragraph(group.get("regex", ""), small_code_style),
             ])
-        table = LongTable(table_data, colWidths=[24, 130, 180, 400], repeatRows=1, splitByRow=1)
+        table = LongTable(table_data, colWidths=[24, 110, 50, 190, 360], repeatRows=1, splitByRow=1)
         table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1d4ed8")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),

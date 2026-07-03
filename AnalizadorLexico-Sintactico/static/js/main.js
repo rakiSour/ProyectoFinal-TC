@@ -22,6 +22,8 @@ const automatonTitle = document.getElementById("automatonTitle");
 const automatonBadge = document.getElementById("automatonBadge");
 const automatonDescription = document.getElementById("automatonDescription");
 const treeCard = document.getElementById("treeCard");
+const treeTitle = document.getElementById("treeTitle");
+const treeDescription = document.getElementById("treeDescription");
 const treeDiagram = document.getElementById("treeDiagram");
 const formalDetailCard = document.getElementById("formalDetailCard");
 const formalDetailBadge = document.getElementById("formalDetailBadge");
@@ -142,6 +144,65 @@ function getTokenModel(token) {
     return models[token?.type] || null;
 }
 
+function getTokenModelByType(type) {
+    const models = lastAnalysisResult?.token_automata || {};
+    return models[type] || null;
+}
+
+function getTokensByType(type) {
+    return (lastAnalysisResult?.tokens || []).filter(token => token.type === type);
+}
+
+function groupTokensByType(tokens) {
+    const groups = [];
+    const byType = new Map();
+
+    (tokens || []).forEach((token, index) => {
+        if (!byType.has(token.type)) {
+            const group = {
+                type: token.type,
+                regex: token.regex || "-",
+                firstIndex: index,
+                tokens: [],
+                lexemes: new Map(),
+            };
+            byType.set(token.type, group);
+            groups.push(group);
+        }
+
+        const group = byType.get(token.type);
+        group.tokens.push(token);
+        if (!group.regex && token.regex) {
+            group.regex = token.regex;
+        }
+        group.lexemes.set(token.value, (group.lexemes.get(token.value) || 0) + 1);
+    });
+
+    return groups;
+}
+
+function formatLexemeList(group) {
+    return Array.from(group.lexemes.entries()).map(([value, count]) => `
+        <span class="lexeme-chip">
+            <code>${escapeHtml(value)}</code>
+            ${count > 1 ? `<span class="lexeme-count">x${count}</span>` : ""}
+        </span>
+    `).join("");
+}
+
+function describeTokenType(type) {
+    const tokens = getTokensByType(type);
+    const uniqueLexemes = [...new Set(tokens.map(token => token.value))];
+    const visibleLexemes = uniqueLexemes.slice(0, 8).join(", ");
+    const remaining = uniqueLexemes.length > 8 ? ` y ${uniqueLexemes.length - 8} más` : "";
+    const model = getTokenModelByType(type);
+    return {
+        tokens,
+        regex: tokens[0]?.regex || model?.regex || "-",
+        lexemesText: visibleLexemes ? `${visibleLexemes}${remaining}` : "sin lexemas",
+    };
+}
+
 function renderTokens(tokens) {
     tokensTableBody.innerHTML = "";
     if (!tokens || tokens.length === 0) {
@@ -149,21 +210,24 @@ function renderTokens(tokens) {
         return;
     }
 
-    tokens.forEach((token, index) => {
+    const groups = groupTokensByType(tokens);
+    groups.forEach((group, index) => {
         const row = document.createElement("tr");
-        const typeText = token.subtype ? `${token.type} (${token.subtype})` : token.type;
         row.innerHTML = `
             <td>${index + 1}</td>
-            <td>${escapeHtml(typeText)}</td>
-            <td><code>${escapeHtml(token.value)}</code></td>
-            <td><code>${escapeHtml(token.regex || "-")}</code></td>
+            <td>
+                <strong>${escapeHtml(group.type)}</strong>
+                <span class="token-count">${group.tokens.length} token${group.tokens.length === 1 ? "" : "s"}</span>
+            </td>
+            <td><div class="lexeme-list">${formatLexemeList(group)}</div></td>
+            <td><code>${escapeHtml(group.regex || "-")}</code></td>
             <td>
                 <div class="token-actions">
-                    <button class="mini-btn" type="button" data-action="afnd" data-index="${index}" title="Mostrar AFND del lexema">AFND</button>
-                    <button class="mini-btn" type="button" data-action="afd" data-index="${index}" title="Mostrar AFD del lexema">AFD</button>
-                    <button class="mini-btn" type="button" data-action="table" data-index="${index}" title="Mostrar tabla de transición">Tabla</button>
-                    <button class="mini-btn" type="button" data-action="grammar" data-index="${index}" title="Mostrar Gramática Libre de Contexto">GLC</button>
-                    <button class="mini-btn" type="button" data-action="tree" data-index="${index}" title="Mostrar árbol sintáctico">Árbol</button>
+                    <button class="mini-btn" type="button" data-action="afnd" data-type="${escapeHtml(group.type)}" title="Mostrar AFND del tipo">AFND</button>
+                    <button class="mini-btn" type="button" data-action="afd" data-type="${escapeHtml(group.type)}" title="Mostrar AFD del tipo">AFD</button>
+                    <button class="mini-btn" type="button" data-action="table" data-type="${escapeHtml(group.type)}" title="Mostrar tabla de transición">Tabla</button>
+                    <button class="mini-btn" type="button" data-action="grammar" data-type="${escapeHtml(group.type)}" title="Mostrar Gramática Libre de Contexto">GLC</button>
+                    <button class="mini-btn" type="button" data-action="tree" data-type="${escapeHtml(group.type)}" title="Mostrar árbol sintáctico">Árbol</button>
                 </div>
             </td>
         `;
@@ -180,7 +244,9 @@ function renderGrammar(rules, highlightedToken = null) {
 
     const note = document.createElement("p");
     note.className = "muted";
-    note.textContent = highlightedToken
+    note.textContent = highlightedToken?.groupType
+        ? `Vista solicitada desde el tipo ${highlightedToken.groupType}. Lexemas agrupados: ${highlightedToken.value}. La GLC valida la estructura sintáctica completa de la consulta.`
+        : highlightedToken
         ? `Vista solicitada desde el lexema "${highlightedToken.value}" asociado al token ${highlightedToken.type}. La GLC valida la estructura sintáctica completa de la consulta.`
         : "La gramática se expresa con no terminales, terminales SQL y producciones para validar consultas SELECT.";
     grammarList.appendChild(note);
@@ -188,7 +254,13 @@ function renderGrammar(rules, highlightedToken = null) {
     rules.forEach((rule, index) => {
         const item = document.createElement("div");
         item.className = "grammar-rule";
-        item.innerHTML = `<span class="grammar-index">${index + 1}</span><strong>${escapeHtml(rule.name)}</strong> ::= <code>${escapeHtml(rule.production)}</code>`;
+        item.innerHTML = `
+            <div class="grammar-rule__content">
+                <span class="grammar-index">${index + 1}</span>
+                <span><strong>${escapeHtml(rule.name)}</strong> ::= <code>${escapeHtml(rule.production)}</code></span>
+            </div>
+            <button class="mini-btn grammar-tree-btn" type="button" data-action="grammar-tree" data-rule-index="${index}" title="Mostrar árbol sintáctico de esta producción">Árbol</button>
+        `;
         grammarList.appendChild(item);
     });
 }
@@ -221,12 +293,20 @@ async function analyzeSql(showProgress = true) {
         if (data.valid) {
             setStatus("success", "Consulta aceptada. Se completó el análisis léxico, análisis sintáctico, GLC y transformación a JSON para el área de TI.");
             if (!treeCard.classList.contains("is-hidden")) {
+                setTreeHeader(
+                    "Diagrama de árbol de la consulta",
+                    "El árbol se genera a partir de la consulta SQL aceptada por la gramática libre de contexto."
+                );
                 renderTreeDiagram(data.parse_tree);
             }
         } else {
             const error = data.errors && data.errors[0] ? data.errors[0] : {message: data.message || "Error desconocido."};
             const detail = error.line ? ` Línea ${error.line}, columna ${error.column}.` : "";
             setStatus("error", `${escapeHtml(error.message)}${detail}`);
+            setTreeHeader(
+                "Diagrama de árbol de la consulta",
+                "El árbol se genera a partir de una consulta SQL válida aceptada por la gramática libre de contexto."
+            );
             renderTreeDiagram(null);
         }
         return data;
@@ -278,6 +358,10 @@ async function uploadFile() {
         lastAnalyzedSql = "";
         renderTokens([]);
         renderJson({});
+        setTreeHeader(
+            "Diagrama de árbol de la consulta",
+            "El árbol se genera a partir de la consulta SQL aceptada por la gramática libre de contexto."
+        );
         renderTreeDiagram(null);
         grammarList.innerHTML = `<p class="muted">Las reglas se mostrarán después del análisis.</p>`;
         formalDetailCard.classList.add("is-hidden");
@@ -453,47 +537,48 @@ function showFormalDetail(title, badge, description, html) {
     formalDetailCard.scrollIntoView({behavior: "smooth", block: "start"});
 }
 
-async function showTokenAutomaton(index, kind) {
+async function showTokenAutomatonByType(type, kind) {
     const data = await ensureAnalysis();
     if (!data) return;
-    const token = data.tokens?.[index];
-    const model = getTokenModel(token);
-    if (!token || !model || !model[kind]) {
-        setStatus("error", "No se encontró un modelo formal para el lexema seleccionado.");
+    const model = getTokenModelByType(type);
+    if (!type || !model || !model[kind]) {
+        setStatus("error", "No se encontró un modelo formal para el tipo seleccionado.");
         return;
     }
+    const detail = describeTokenType(type);
     const automaton = model[kind];
     showFormalDetail(
-        `${kind.toUpperCase()} del token ${token.type}`,
+        `${kind.toUpperCase()} del tipo ${type}`,
         kind.toUpperCase(),
-        `Lexema: ${token.value} · Expresión regular: ${token.regex || model.regex}`,
+        `Lexemas agrupados: ${detail.lexemesText} · Expresión regular: ${detail.regex}`,
         `<div id="selectedAutomatonCanvas"></div>`
     );
     renderAutomatonInto(document.getElementById("selectedAutomatonCanvas"), automaton);
 }
 
-async function showTokenTransitionTable(index) {
+async function showTokenTransitionTableByType(type) {
     const data = await ensureAnalysis();
     if (!data) return;
-    const token = data.tokens?.[index];
-    const model = getTokenModel(token);
-    if (!token || !model) {
-        setStatus("error", "No se encontró una tabla de transición para el lexema seleccionado.");
+    const model = getTokenModelByType(type);
+    if (!type || !model) {
+        setStatus("error", "No se encontró una tabla de transición para el tipo seleccionado.");
         return;
     }
+    const detail = describeTokenType(type);
     showFormalDetail(
-        `Tabla de transición del token ${token.type}`,
+        `Tabla de transición del tipo ${type}`,
         "Tabla de transición",
-        `Lexema: ${token.value} · Expresión regular: ${token.regex || model.regex}`,
-        renderTransitionTable(model.transition_table, token)
+        `Lexemas agrupados: ${detail.lexemesText} · Expresión regular: ${detail.regex}`,
+        renderTransitionTable(model.transition_table, {type, value: detail.lexemesText})
     );
 }
 
-async function showGrammarForToken(index = null) {
+async function showGrammarForTokenType(type = null) {
     const data = await ensureAnalysis();
     if (!data) return;
-    const token = Number.isInteger(index) ? data.tokens?.[index] : null;
-    renderGrammar(data.grammar || [], token);
+    const detail = type ? describeTokenType(type) : null;
+    const highlighted = detail ? {groupType: type, value: detail.lexemesText} : null;
+    renderGrammar(data.grammar || [], highlighted);
     grammarCard.classList.remove("is-hidden");
     grammarCard.scrollIntoView({behavior: "smooth", block: "start"});
 }
@@ -505,6 +590,105 @@ function showGeneralTransitionTable() {
         "Resume las transiciones principales del AFD general del analizador léxico.",
         renderTransitionTable(DEFAULT_TRANSITION_TABLE)
     );
+}
+
+function setTreeHeader(title, description) {
+    treeTitle.textContent = title;
+    treeDescription.textContent = description;
+}
+
+function splitGrammarAlternatives(production) {
+    const alternatives = [];
+    let current = "";
+    let depth = 0;
+    let quote = null;
+
+    for (const char of String(production)) {
+        if (quote) {
+            current += char;
+            if (char === quote) quote = null;
+            continue;
+        }
+
+        if (char === "'" || char === '"') {
+            quote = char;
+            current += char;
+            continue;
+        }
+
+        if (char === "[" || char === "(") depth += 1;
+        if (char === "]" || char === ")") depth = Math.max(0, depth - 1);
+
+        if (char === "|" && depth === 0) {
+            if (current.trim()) alternatives.push(current.trim());
+            current = "";
+            continue;
+        }
+
+        current += char;
+    }
+
+    if (current.trim()) alternatives.push(current.trim());
+    return alternatives;
+}
+
+function splitGrammarSymbols(option) {
+    return String(option).match(/\[[^\]]+\]|\([^)]*\)\*?|'[^']*'|\S+/g) || [];
+}
+
+function grammarSymbolToNode(symbol) {
+    if (symbol.startsWith("[") && symbol.endsWith("]")) {
+        return {
+            label: "Opcional",
+            children: splitGrammarSymbols(symbol.slice(1, -1)).map(part => ({label: part})),
+        };
+    }
+
+    if (symbol.endsWith("*") && symbol.length > 1) {
+        const repeated = symbol.slice(0, -1);
+        const inner = repeated.startsWith("(") && repeated.endsWith(")")
+            ? repeated.slice(1, -1)
+            : repeated;
+        return {
+            label: "Repetición *",
+            children: splitGrammarSymbols(inner).map(part => ({label: part})),
+        };
+    }
+
+    return {label: symbol};
+}
+
+function buildGrammarRuleTree(rule, index) {
+    const alternatives = splitGrammarAlternatives(rule.production);
+    const children = alternatives.length > 1
+        ? alternatives.map((option, optionIndex) => ({
+            label: `Alternativa ${optionIndex + 1}`,
+            children: splitGrammarSymbols(option).map(grammarSymbolToNode),
+        }))
+        : splitGrammarSymbols(rule.production).map(grammarSymbolToNode);
+
+    return {
+        label: `${index + 1}. ${rule.name}`,
+        children,
+    };
+}
+
+async function showGrammarRuleTree(index) {
+    const data = await ensureAnalysis();
+    if (!data) return;
+    const rule = data.grammar?.[index];
+    if (!rule) {
+        setStatus("error", "No se encontró la regla gramatical seleccionada.");
+        return;
+    }
+
+    setTreeHeader(
+        `Árbol sintáctico de ${rule.name}`,
+        `Representación de la producción seleccionada: ${rule.name} ::= ${rule.production}`
+    );
+    treeCard.classList.remove("is-hidden");
+    renderTreeDiagram(buildGrammarRuleTree(rule, index));
+    treeCard.scrollIntoView({behavior: "smooth", block: "start"});
 }
 
 function countLeaves(node) {
@@ -590,8 +774,13 @@ function renderTreeDiagram(tree) {
     `;
 }
 
-async function showParseTree() {
+async function showParseTree(context = null) {
     const data = await ensureAnalysis();
+    const description = context
+        ? `Árbol completo de la consulta aceptada por la GLC. Vista solicitada desde ${context}.`
+        : "El árbol se genera a partir de la consulta SQL aceptada por la gramática libre de contexto.";
+    setTreeHeader("Diagrama de árbol de la consulta", description);
+
     if (!data || !data.valid) {
         treeCard.classList.remove("is-hidden");
         renderTreeDiagram(null);
@@ -615,20 +804,26 @@ globalAfndBtn.addEventListener("click", async () => {
     showGeneralAutomaton("afnd");
 });
 globalTransitionBtn.addEventListener("click", showGeneralTransitionTable);
-grammarBtn.addEventListener("click", () => showGrammarForToken(null));
+grammarBtn.addEventListener("click", () => showGrammarForTokenType(null));
 treeBtn.addEventListener("click", showParseTree);
 
 tokensTableBody.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-action]");
     if (!button) return;
     const action = button.dataset.action;
-    const index = Number(button.dataset.index);
+    const type = button.dataset.type;
 
-    if (action === "afnd") return showTokenAutomaton(index, "afnd");
-    if (action === "afd") return showTokenAutomaton(index, "afd");
-    if (action === "table") return showTokenTransitionTable(index);
-    if (action === "grammar") return showGrammarForToken(index);
-    if (action === "tree") return showParseTree();
+    if (action === "afnd") return showTokenAutomatonByType(type, "afnd");
+    if (action === "afd") return showTokenAutomatonByType(type, "afd");
+    if (action === "table") return showTokenTransitionTableByType(type);
+    if (action === "grammar") return showGrammarForTokenType(type);
+    if (action === "tree") return showParseTree(`el tipo ${type}`);
+});
+
+grammarList.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-action='grammar-tree']");
+    if (!button) return;
+    await showGrammarRuleTree(Number(button.dataset.ruleIndex));
 });
 
 clearBtn.addEventListener("click", () => {
@@ -638,6 +833,10 @@ clearBtn.addEventListener("click", () => {
     lastAnalyzedSql = "";
     renderTokens([]);
     renderJson({});
+    setTreeHeader(
+        "Diagrama de árbol de la consulta",
+        "El árbol se genera a partir de la consulta SQL aceptada por la gramática libre de contexto."
+    );
     renderTreeDiagram(null);
     formalDetailCard.classList.add("is-hidden");
     automatonCard.classList.add("is-hidden");
@@ -657,6 +856,10 @@ exampleSelect.addEventListener("change", () => {
     sqlInput.value = window.EXAMPLES[Number(selectedIndex)].sql;
     lastAnalysisResult = null;
     lastAnalyzedSql = "";
+    setTreeHeader(
+        "Diagrama de árbol de la consulta",
+        "El árbol se genera a partir de la consulta SQL aceptada por la gramática libre de contexto."
+    );
     renderTreeDiagram(null);
     formalDetailCard.classList.add("is-hidden");
 });
